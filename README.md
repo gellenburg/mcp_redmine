@@ -69,7 +69,8 @@ login and the application authorization page.
 The plugin uses Redmine's own OAuth2 provider (Doorkeeper) and adds what MCP clients need:
 
 1. The client calls `/mcp` and gets `401` with the address of `/.well-known/oauth-protected-resource`.
-2. At `/.well-known/oauth-authorization-server`, the client finds `/oauth/authorize`, `/oauth/token` and
+2. At `/.well-known/oauth-authorization-server`, the client finds `/mcp/authorize` (which hands over to `/oauth/authorize`),
+   `/oauth/token` and
    `/mcp/register`.
 3. The client registers itself (dynamic client registration, public client with PKCE). The application shows up in
    *Administration → Applications* as `MCP: <client name> (<redirect host>)`, e.g. `MCP: Claude Code (localhost)`.

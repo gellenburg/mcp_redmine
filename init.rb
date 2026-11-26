@@ -24,4 +24,22 @@ Rails.application.config.after_initialize do
     application = Doorkeeper::Application.by_uid(params[:client_id].to_s)
     params[:scope] = application.scopes.to_s if application&.name&.start_with?(McpRedmine::APPLICATION_PREFIX)
   end
+
+  # Clients ask for every scope, which makes the authorize URL several KB long: as the login page's back_url it
+  # overflows the session cookie when a login plugin (e.g. SSO) keeps back_url in the session. When an MCP
+  # application asks for exactly its registered scopes, the scope is left out of back_url and filled in above.
+  Doorkeeper::AuthorizationsController.prepend(Module.new do
+    def require_login
+      return super if User.current.logged? || !request.get?
+
+      application = Doorkeeper::Application.by_uid(params[:client_id].to_s)
+      unless application&.name&.start_with?(McpRedmine::APPLICATION_PREFIX) &&
+             params[:scope].to_s.split.sort == application.scopes.to_a.sort
+        return super
+      end
+
+      redirect_to signin_path(back_url: "#{request.path}?#{request.query_parameters.except('scope').to_query}")
+      false
+    end
+  end)
 end

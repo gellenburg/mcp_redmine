@@ -20,7 +20,7 @@ class McpOauthController < ActionController::API
   def authorization_server
     render json: {
       issuer: base_url,
-      authorization_endpoint: "#{base_url}/mcp/authorize",
+      authorization_endpoint: "#{base_url}/oauth/authorize",
       token_endpoint: "#{base_url}/oauth/token",
       revocation_endpoint: "#{base_url}/oauth/revoke",
       registration_endpoint: "#{base_url}/mcp/register",

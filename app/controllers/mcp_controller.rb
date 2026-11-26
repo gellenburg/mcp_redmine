@@ -7,25 +7,7 @@ class McpController < ApplicationController
 
   accept_api_auth :handle
   skip_before_action :check_if_login_required
-  before_action :require_mcp_user, except: :authorize
-
-  # Authorization endpoint advertised to MCP clients. They ask for every scope, which makes the authorize URL
-  # several KB long: as the login page's back_url it can overflow the session cookie (SSO login plugins keep
-  # back_url in the session). The full scope list stays out of the URL until the user is logged in, then the
-  # request goes on to Redmine's /oauth/authorize.
-  def authorize
-    return render_404 unless McpRedmine.enabled?
-
-    query = request.query_parameters.except('scope')
-    scope = request.query_parameters['scope'].to_s.split
-    query['scope'] = scope.join(' ') unless scope.empty? || scope.sort == McpRedmine.scopes.sort
-    if User.current.logged?
-      query['scope'] ||= McpRedmine.scopes.join(' ')
-      redirect_to "#{request.script_name}/oauth/authorize?#{query.to_query}"
-    else
-      redirect_to signin_path(back_url: "#{request.script_name}/mcp/authorize?#{query.to_query}")
-    end
-  end
+  before_action :require_mcp_user
 
   def handle
     return head(:method_not_allowed, 'Allow' => 'POST') unless request.post?

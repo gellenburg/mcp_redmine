@@ -1,0 +1,42 @@
+name: Redmine OAuth compatibility
+on:
+  push:
+    branches: [dev/multi-client-interoperability]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start disposable Redmine 7.0.3 and PostgreSQL
+        run: |
+          docker network create mcp-test
+          docker run -d --name db --network mcp-test -e POSTGRES_USER=redmine -e POSTGRES_PASSWORD=fixture-only -e POSTGRES_DB=redmine postgres:17
+          for i in $(seq 1 60); do
+            if docker exec db pg_isready -U redmine -d redmine; then break; fi
+            sleep 2
+          done
+          docker exec db pg_isready -U redmine -d redmine
+          docker run -d --name redmine --network mcp-test -p 127.0.0.1:3000:3000 -e REDMINE_DB_POSTGRES=db -e REDMINE_DB_DATABASE=redmine -e REDMINE_DB_USERNAME=redmine -e REDMINE_DB_PASSWORD=fixture-only -e REDMINE_SECRET_KEY_BASE=fixture-only-secret-key-base-for-ci -v "$PWD:/usr/src/redmine/plugins/mcp_redmine:ro" redmine:7.0.3
+          for i in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:3000/login >/dev/null; then exit 0; fi
+            sleep 3
+          done
+          docker logs --tail 100 redmine
+          exit 1
+      - name: Native OAuth grant regression
+        run: |
+          docker exec -u root redmine sh -ec 'printf "\ntest:\n  adapter: postgresql\n  host: db\n  database: redmine\n  username: redmine\n  password: fixture-only\n" >> config/database.yml'
+          docker exec -e RAILS_ENV=test redmine bundle exec rails runner plugins/mcp_redmine/test/persistent_refresh_smoke.rb
+      - name: Native HTTP client isolation and permission-aware API smoke
+        run: docker exec -e RAILS_ENV=test -e MCP_DISPOSABLE_CI=yes redmine bundle exec rails runner plugins/mcp_redmine/test/multi_client_http_smoke.rb
+      - name: Verify source syntax
+        run: |
+          docker exec redmine ruby -c plugins/mcp_redmine/lib/mcp_persistent_refresh.rb
+          docker exec redmine ruby -c plugins/mcp_redmine/init.rb
+      - name: Cleanup
+        if: always()
+        run: docker rm -f redmine db || true

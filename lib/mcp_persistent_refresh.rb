@@ -7,6 +7,7 @@
 # Adapter is version-gated to the independently reviewed Doorkeeper 5.8.2 API.
 module McpPersistentRefresh
   PREFIX = 'MCP: Persistent '
+  ADMIN_PREFIX = 'MCP: Persistent Admin '
   LIFETIME = 30.days
 
   private
@@ -35,11 +36,19 @@ module McpPersistentRefresh
     refresh_token && refresh_token.application_id == client.id &&
       !refresh_token.revoked? && refresh_token.created_at >= LIFETIME.ago &&
       (!refresh_token.respond_to?(:previous_refresh_token) || refresh_token.previous_refresh_token.blank?) &&
-      !refresh_token.scopes.to_a.include?('admin') &&
-      (refresh_token.scopes.to_a - McpRedmine.scopes).empty? &&
+      authorized_refresh_scopes?(client) &&
       (refresh_token.scopes.to_a - client.scopes.to_a).empty? &&
       @refresh_token_parameter.present? &&
       User.active.exists?(id: refresh_token.resource_owner_id)
+  end
+
+  def authorized_refresh_scopes?(application)
+    granted = refresh_token.scopes.to_a
+    requested_admin = granted.include?('admin')
+    return false if requested_admin && !(application.name.start_with?(ADMIN_PREFIX) &&
+      User.active.where(id: refresh_token.resource_owner_id, admin: true).exists?)
+
+    (granted - (McpRedmine.scopes + ['admin'])).empty?
   end
 
   def before_successful_response
@@ -54,6 +63,7 @@ module McpPersistentRefresh
       end
       unless current_client && current_client.id == client.id && current_client.confidential? &&
              current_client.name.start_with?(PREFIX) && persistent_refresh_valid? &&
+             authorized_refresh_scopes?(current_client) &&
              (refresh_token.scopes.to_a - current_client.scopes.to_a).empty?
         raise Doorkeeper::Errors::InvalidGrantReuse
       end

@@ -44,6 +44,21 @@ Doorkeeper::Application.transaction do
   Doorkeeper::AccessToken.by_refresh_token(refresh).revoke
   must(exchange.call(app, secret, refresh)['error'] == 'invalid_grant', 'Revocation did not stop persistent refresh')
   must(Doorkeeper::AccessToken.by_refresh_token(ordinary['refresh_token']).present?, 'Other client grant lost after revocation')
+  admin_scopes = Doorkeeper::OAuth::Scopes.from_string((McpRedmine.scopes + ['admin']).join(' '))
+  admin = Doorkeeper::Application.create!(name: 'MCP: Persistent Admin fixture', redirect_uri: 'https://example.test/admin',
+                                          scopes: admin_scopes.to_s, confidential: true)
+  admin_secret = admin.plaintext_secret
+  admin_token = Doorkeeper::AccessToken.create_for(application: admin, resource_owner: owner.id, scopes: admin_scopes,
+                                                   expires_in: 7200, use_refresh_token: true)
+  admin_refresh = admin_token.plaintext_refresh_token
+  result = exchange.call(admin, admin_secret, admin_refresh)
+  must(result['refresh_token'] == admin_refresh && result['scope'].split.include?('admin'), 'Explicit admin refresh failed')
+  owner.update_columns(admin: false)
+  must(exchange.call(admin, admin_secret, admin_refresh)['error'] == 'invalid_grant', 'Demoted administrator renewed admin grant')
+  owner.update_columns(admin: true)
+  Doorkeeper::AccessToken.by_refresh_token(admin_refresh).revoke
+  must(exchange.call(admin, admin_secret, admin_refresh)['error'] == 'invalid_grant', 'Revoked admin grant renewed')
+  puts 'PASS: explicit administrator persistent refresh, demotion and revocation'
   puts 'PASS: confidential credentials, cross-client rejection, persistent renewal, ordinary rotation, independent revocation'
   raise ActiveRecord::Rollback
 end

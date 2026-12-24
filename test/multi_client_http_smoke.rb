@@ -9,7 +9,12 @@ def must(value, message)
 end
 
 def json(session)
-  JSON.parse(session.response.body)
+  if session.response.media_type == 'text/event-stream' || session.response.body.start_with?('event:')
+    messages = session.response.body.lines.filter_map { |line| JSON.parse(line.delete_prefix('data: ')) if line.start_with?('data: ') }
+    messages.find { |message| message['id'] == 1 } || raise('MCP response missing from event stream')
+  else
+    JSON.parse(session.response.body)
+  end
 end
 
 def rpc(session, method, token = nil, params = {})

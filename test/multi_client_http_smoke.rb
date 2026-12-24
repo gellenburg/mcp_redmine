@@ -1,0 +1,74 @@
+# frozen_string_literal: true
+# SPDX-License-Identifier: Apache-2.0
+# Run only against the disposable CI database with the native Rails stack.
+raise 'Disposable test instance required' unless Rails.env.test? && ENV['MCP_DISPOSABLE_CI'] == 'yes'
+require 'json'
+
+def must(value, message)
+  raise message unless value
+end
+
+def json(session)
+  JSON.parse(session.response.body)
+end
+
+def rpc(session, method, token = nil, params = {})
+  headers = {'CONTENT_TYPE' => 'application/json', 'ACCEPT' => 'application/json, text/event-stream'}
+  headers['Authorization'] = "Bearer #{token}" if token
+  session.post('/mcp', params: {jsonrpc: '2.0', id: 1, method: method, params: params}.to_json, headers: headers)
+end
+
+def session
+  ActionDispatch::Integration::Session.new(Rails.application).tap { |s| s.host!('localhost'); s.https! }
+end
+
+def new_public_application(s, name)
+  s.post('/mcp/register', params: {client_name: name, redirect_uris: ["https://example.test/#{name}"],
+                                  token_endpoint_auth_method: 'none'}.to_json,
+         headers: {'CONTENT_TYPE' => 'application/json', 'ACCEPT' => 'application/json'})
+  must(s.response.status == 201, "DCR failed: HTTP #{s.response.status}")
+  data = json(s)
+  must(data['token_endpoint_auth_method'] == 'none', 'Public auth mode changed')
+  Doorkeeper::Application.by_uid(data.fetch('client_id'))
+end
+
+Setting.rest_api_enabled = '1'
+Setting.plugin_mcp_redmine = {'enabled' => '1', 'response_format' => 'json', 'request_instructions' => ''}
+owner = User.active.where(admin: true).first || raise('Fixture admin missing')
+scope = Doorkeeper::OAuth::Scopes.from_string(McpRedmine.scopes.join(' '))
+a, b = session, session
+rpc(a, 'initialize')
+must(a.response.status == 401, "Anonymous initialize: HTTP #{a.response.status}")
+must(a.response.headers['WWW-Authenticate'].include?('resource_metadata'), 'Discovery challenge missing')
+a.get('/.well-known/oauth-authorization-server')
+must(a.response.status == 200, 'OAuth metadata unavailable')
+must(json(a).fetch('token_endpoint_auth_methods_supported').sort == %w[client_secret_basic client_secret_post none], 'Token authentication advertisement mismatch')
+
+apps = [new_public_application(a, 'fixture-a'), new_public_application(b, 'fixture-b')]
+must(apps[0].id != apps[1].id, 'Registrations shared a client ID')
+tokens = apps.map do |app|
+  Doorkeeper::AccessToken.create_for(application: app, resource_owner: owner.id, scopes: scope,
+                                    expires_in: 7200, use_refresh_token: true)
+end
+raw = tokens.map(&:plaintext_token)
+must(raw.uniq.length == 2, 'Access tokens are not independent')
+tool_sets = [a,b].zip(raw).map do |s,t|
+  rpc(s, 'initialize', t, {protocolVersion: '2025-11-25', capabilities: {}, clientInfo: {name: 'fixture', version: '1'}})
+  must(s.response.status == 200 && json(s).dig('result','protocolVersion') == '2025-11-25', "Initialize failed: HTTP #{s.response.status}")
+  rpc(s, 'tools/list', t)
+  must(s.response.status == 200, 'Tool discovery failed')
+  names = json(s).dig('result','tools').map { |x| x.fetch('name') }.sort
+  rpc(s, 'tools/call', t, {name: 'redmine_request', arguments: {path: '/projects.json', params: {limit: 1}}})
+  must(s.response.status == 200, 'MCP read call failed')
+  text = json(s).dig('result','content',0,'text')
+  result = JSON.parse(text.lines[1...-1].join)
+  must(result.fetch('status_code') == 200 && result.dig('body','projects').is_a?(Array), 'Native API read failed')
+  names
+end
+must(tool_sets[0] == tool_sets[1] && tool_sets[0].include?('redmine_write'), 'Client tool sets differ')
+tokens[0].revoke
+rpc(a, 'tools/list', raw[0])
+must(a.response.status == 401, 'Revoked client retained access')
+rpc(b, 'tools/list', raw[1])
+must(b.response.status == 200, 'Revocation affected another client')
+puts "PASS: independent DCR, authenticated MCP initialize/list/API reads, identical tools and separate revocation"

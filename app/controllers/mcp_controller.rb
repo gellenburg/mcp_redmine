@@ -5,9 +5,10 @@ class McpController < ApplicationController
   PROTOCOL_VERSIONS = %w[2025-11-25 2025-06-18 2025-03-26].freeze
   SESSION_HEADER = 'Mcp-Session-Id'
 
-  accept_api_auth :handle
+  accept_api_auth :handle, :handle_admin
   skip_before_action :check_if_login_required
   before_action :require_mcp_user
+  before_action :require_admin_mcp_user, only: :handle_admin
 
   def handle
     return head(:method_not_allowed, 'Allow' => 'POST') unless request.post?
@@ -36,6 +37,10 @@ class McpController < ApplicationController
                     content_type: 'text/event-stream')
     end
     render json: result
+  end
+
+  def handle_admin
+    handle
   end
 
   private
@@ -93,9 +98,23 @@ class McpController < ApplicationController
     return render_404 unless McpRedmine.enabled?
     return if User.current.logged?
 
-    metadata_url = "#{request.base_url}#{request.script_name}/.well-known/oauth-protected-resource"
+    admin = action_name == 'handle_admin'
+    suffix = admin ? '/mcp/admin' : ''
+    scopes = admin ? McpRedmine.scopes + ['admin'] : McpRedmine.scopes
+    metadata_url = "#{request.base_url}#{request.script_name}/.well-known/oauth-protected-resource#{suffix}"
     response.headers['WWW-Authenticate'] =
-      %(Bearer resource_metadata="#{metadata_url}", scope="#{McpRedmine.scopes.join(' ')}")
+      %(Bearer resource_metadata="#{metadata_url}", scope="#{scopes.join(' ')}")
     render json: rpc_error(nil, -32001, 'Unauthorized'), status: :unauthorized
+  end
+  # Only a manually provisioned confidential client with an explicit native admin grant.
+  def require_admin_mcp_user
+    raw = request.headers['Authorization'].to_s[/\ABearer ([^\s]+)\z/i, 1]
+    token = raw && Doorkeeper::AccessToken.by_token(raw)
+    app = token&.application
+    return if token&.accessible? && app&.confidential? &&
+              token.resource_owner_id == User.current.id && User.current.admin? &&
+              token.scopes.to_a.include?('admin') && app.scopes.to_a.include?('admin')
+
+    render json: rpc_error(nil, -32001, 'Explicit confidential administrator authorization required'), status: :forbidden
   end
 end

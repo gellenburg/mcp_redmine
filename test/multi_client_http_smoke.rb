@@ -17,10 +17,10 @@ def json(session)
   end
 end
 
-def rpc(session, method, token = nil, params = {})
+def rpc(session, method, token = nil, params = {}, path = '/mcp')
   headers = {'CONTENT_TYPE' => 'application/json', 'ACCEPT' => 'application/json, text/event-stream'}
   headers['Authorization'] = "Bearer #{token}" if token
-  session.post('/mcp', params: {jsonrpc: '2.0', id: 1, method: method, params: params}.to_json, headers: headers)
+  session.post(path, params: {jsonrpc: '2.0', id: 1, method: method, params: params}.to_json, headers: headers)
 end
 
 def session
@@ -77,3 +77,33 @@ must(a.response.status == 401, 'Revoked client retained access')
 rpc(b, 'tools/list', raw[1])
 must(b.response.status == 200, 'Revocation affected another client')
 puts "PASS: independent DCR, authenticated MCP initialize/list/API reads, identical tools and separate revocation"
+
+# Explicit trusted-client discovery leaves the public registration path unchanged.
+a.get('/.well-known/oauth-protected-resource/mcp/admin')
+must(a.response.status == 200 && json(a).fetch('scopes_supported').include?('admin'), 'Admin resource discovery missing scope')
+a.get('/.well-known/oauth-authorization-server/mcp-admin')
+must(a.response.status == 200 && json(a).fetch('scopes_supported').include?('admin'), 'Admin issuer discovery missing scope')
+must(!json(a).key?('registration_endpoint'), 'Admin issuer advertises public DCR')
+a.get('/.well-known/oauth-authorization-server')
+must(!json(a).fetch('scopes_supported').include?('admin'), 'Public discovery advertised admin')
+must(!apps[1].scopes.to_a.include?('admin'), 'DCR granted admin')
+rpc(a, 'initialize', nil, {}, '/mcp/admin')
+must(a.response.status == 401 && a.response.headers['WWW-Authenticate'].include?('/mcp/admin'), 'Admin challenge missing')
+rpc(b, 'tools/list', raw[1], {}, '/mcp/admin')
+must(b.response.status == 403, 'Public token reached admin route')
+admin_scopes = Doorkeeper::OAuth::Scopes.from_string((McpRedmine.scopes + ['admin']).join(' '))
+admin_app = Doorkeeper::Application.create!(name: 'MCP: fixture trusted admin', redirect_uri: 'https://example.test/admin',
+                                           scopes: admin_scopes.to_s, confidential: true)
+admin_token = Doorkeeper::AccessToken.create_for(application: admin_app, resource_owner: owner.id,
+                                                scopes: admin_scopes, expires_in: 7200, use_refresh_token: true)
+admin_raw = admin_token.plaintext_token
+rpc(a, 'tools/list', admin_raw, {}, '/mcp/admin')
+must(a.response.status == 200, "Trusted admin initialization failed: HTTP #{a.response.status}")
+project = Project.create!(name: 'Future private fixture', identifier: 'mcp-admin-future-fixture', is_public: false)
+rpc(a, 'tools/call', admin_raw, {name: 'redmine_request', arguments: {path: "/projects/#{project.id}.json"}}, '/mcp/admin')
+result = JSON.parse(json(a).dig('result','content',0,'text').lines[1...-1].join)
+must(result.fetch('status_code') == 200, 'Trusted admin cannot read newly created private project')
+admin_token.revoke
+rpc(a, 'tools/list', admin_raw, {}, '/mcp/admin')
+must(a.response.status == 401, 'Revoked admin retained access')
+puts 'PASS: segregated admin discovery, DCR denied, trusted native administrator can access future private project, revocation enforced'

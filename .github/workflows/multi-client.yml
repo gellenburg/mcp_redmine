@@ -1,7 +1,7 @@
 name: Redmine OAuth compatibility
 on:
   push:
-    branches: [dev/multi-client-interoperability]
+    branches: [dev/multi-client-interoperability, dev/trusted-admin]
   workflow_dispatch:
 permissions:
   contents: read

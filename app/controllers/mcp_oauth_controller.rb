@@ -32,6 +32,31 @@ class McpOauthController < ActionController::API
     }
   end
 
+  # Privileged discovery is separate from ordinary public DCR. The same native
+  # OAuth provider validates the manually registered confidential app and its scopes.
+  def admin_protected_resource
+    render json: {
+      resource: "#{base_url}/mcp/admin",
+      authorization_servers: ["#{base_url}/mcp-admin"],
+      scopes_supported: McpRedmine.scopes + ['admin'],
+      bearer_methods_supported: ['header']
+    }
+  end
+
+  def admin_authorization_server
+    render json: {
+      issuer: "#{base_url}/mcp-admin",
+      authorization_endpoint: "#{base_url}/oauth/authorize",
+      token_endpoint: "#{base_url}/oauth/token",
+      revocation_endpoint: "#{base_url}/oauth/revoke",
+      scopes_supported: McpRedmine.scopes + ['admin'],
+      response_types_supported: ['code'],
+      grant_types_supported: %w[authorization_code refresh_token],
+      code_challenge_methods_supported: ['S256'],
+      token_endpoint_auth_methods_supported: %w[client_secret_basic client_secret_post]
+    }
+  end
+
   # Registers a public client (PKCE, no secret); it shows up in Administration > Applications
   def register
     metadata = JSON.parse(request.raw_post) rescue {}

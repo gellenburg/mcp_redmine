@@ -18,6 +18,12 @@ Rails.application.config.filter_parameters += [:file_content]
 # MCP clients that don't send a scope would get only Redmine's public permissions: use the scopes the
 # application was registered with instead. Deferred so the controller loads after Redmine configures Doorkeeper.
 Rails.application.config.after_initialize do
+  # Only the explicitly supported Redmine 7.0 / Doorkeeper 5.8.2 baseline may enable this adapter.
+  if Gem.loaded_specs.fetch('doorkeeper').version.to_s == '5.8.2'
+    require File.expand_path('lib/mcp_persistent_refresh', __dir__)
+    Doorkeeper::OAuth::RefreshTokenRequest.prepend(McpPersistentRefresh)
+  end
+
   Doorkeeper::AuthorizationsController.before_action only: :new do
     next if params[:scope].present?
 
